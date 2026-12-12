@@ -1,7 +1,8 @@
 window.CompanionMusicManifest = {
   "jace": [
-    "Kozoro - Curious (feat. Noctilucent).mp3",
-    "More Than A Mystery - Meg Donnelly.mp3"
+    "Cipher in the Static.m4a",
+    "Error Name Not Found.m4a",
+    "Cipher in the Stars.m4a"
   ],
   "mao": [
     "LAPUTA - Masquerade (feat. Noctilucent).mp3"
