@@ -1468,7 +1468,6 @@ const CHARACTER={
   key:DEFAULT_IDENTITY,
   ...defaultIdentityProfile,
   welcome:CompanionCharacter.startup.fallbackMessage,
-  companionModeLabel:CompanionCharacter.companionModeLabel,
   idleMinMs:CompanionCharacter.idle.minMs,
   idleMaxMs:CompanionCharacter.idle.maxMs
 };
@@ -1602,6 +1601,8 @@ const MusicManager={
   _fadeToken:0,
   _identityTransitionToken:0,
   _preloads:new Map(),
+  _startupMusicPending:true,
+  _startupMusicRetry:null,
 
   async load(){
     try{
@@ -1699,7 +1700,7 @@ const MusicManager={
     return play?this.play():true;
   },
 
-  async play(){
+  async play({startup=false}={}){
     if(!this.ready){
       await this.load();
       if(!this.ready)return false;
@@ -1718,18 +1719,52 @@ const MusicManager={
 
     try{
       await channel.play();
+      if(startup && !this._startupMusicPending)return false;
+      this.cancelStartupMusic();
       this.enabled=true;
       this.updateButton();
       return true;
     }catch(error){
+      if(startup && !this._startupMusicPending)return false;
       this.enabled=false;
       this.updateButton();
-      console.warn('Music playback was blocked by the browser.',error);
+      if(startup && this._startupMusicPending && error.name==='NotAllowedError'){
+        this.waitForMusicInteraction();
+      }else{
+        this.cancelStartupMusic();
+        console.warn('Music playback could not start.',error);
+      }
       return false;
     }
   },
 
+  waitForMusicInteraction(){
+    if(this._startupMusicRetry)return;
+
+    this._startupMusicRetry=event=>{
+      if(!event.isTrusted || this.button.contains(event.target))return;
+      this.removeMusicInteractionListeners();
+      this.play({startup:true});
+    };
+
+    document.addEventListener('click',this._startupMusicRetry);
+    document.addEventListener('keydown',this._startupMusicRetry);
+  },
+
+  removeMusicInteractionListeners(){
+    if(!this._startupMusicRetry)return;
+    document.removeEventListener('click',this._startupMusicRetry);
+    document.removeEventListener('keydown',this._startupMusicRetry);
+    this._startupMusicRetry=null;
+  },
+
+  cancelStartupMusic(){
+    this._startupMusicPending=false;
+    this.removeMusicInteractionListeners();
+  },
+
   pause(){
+    this.cancelStartupMusic();
     this._fadeToken++;
     this._identityTransitionToken++;
     this.channels.forEach(channel=>{
@@ -1872,6 +1907,7 @@ const MusicManager={
   },
 
   toggle(){
+    this.cancelStartupMusic();
     return this.enabled?this.pause():this.play();
   },
 
@@ -1920,7 +1956,13 @@ const MusicManager={
     this.currentIdentity=activeIdentity;
     this.playlistIndex=0;
     this.updateButton();
-    this.load();
+    this.load().then(manifest=>{
+      if(manifest && this._startupMusicPending && this.currentUrl()){
+        this.play({startup:true});
+      }else{
+        this.cancelStartupMusic();
+      }
+    });
     return true;
   }
 };
@@ -2653,7 +2695,6 @@ function respond(text){
   },FRAMEWORK_TIMING.replyBase+Math.min(text.length*FRAMEWORK_TIMING.replyPerCharacter,FRAMEWORK_TIMING.replyMaximumExtra));
 }
 
-const companionMode=true;
 let idleTimer=null;
 function nextIdleDelay(){return CHARACTER.idleMinMs+Math.random()*(CHARACTER.idleMaxMs-CHARACTER.idleMinMs)}
 function resetIdleTimer(){clearTimeout(idleTimer);idleTimer=setTimeout(runIdle,nextIdleDelay())}
