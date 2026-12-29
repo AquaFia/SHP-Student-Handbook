@@ -340,5 +340,89 @@ async function exclusive(task){
   try{return navigator.locks?await navigator.locks.request("drau-jacey-drive-editor-write",guarded):await guarded();}
   finally{writing=false;}
 }
-window.DRAUDriveEditor=Object.freeze({mount,hosted,connected,exclusive,readFile,replaceFile,readDirectory,createAndRegister,same,sameReference});
+function migrationFileName(name){
+  return typeof name==="string"&&name.length<=180&&name.trim()===name&&!name.startsWith(".")&&name.endsWith(".json")&&!["episode_list.json","episode_directory.json"].includes(name.toLowerCase())&&!/[/\\\x00-\x1f\x7f]/.test(name);
+}
+function migrationData(text){
+  if(new TextEncoder().encode(text).length>2*1024*1024)throw Error("Episode exceeds the Worker size limit.");
+  const d=JSON.parse(text);
+  if(!d||d.schema!=="companion-episode-v1"||typeof d.id!=="string"||!d.id.trim()||typeof d.title!=="string"||!d.title.trim()||!Array.isArray(d.triggers)||!d.triggers.length||d.triggers.some(t=>typeof t!=="string"||!t.trim())||typeof d.openingNode!=="string"||!d.nodes||typeof d.nodes!=="object"||Array.isArray(d.nodes)||!Object.hasOwn(d.nodes,d.openingNode))throw Error("Not a valid companion episode.");
+  return d;
+}
+function usedReferences(current){
+  return [...current.entries.flatMap(e=>e.episodes),...(current.directory.tests||[])].map(e=>reference(e.driveId).id);
+}
+async function listMigrationFiles(){
+  if(!connected())throw Error("Connect Google Drive first.");
+  const current=await readDirectory();
+  const used=new Set([...usedReferences(current),reference(DIRECTORY).id]);
+  const files=[];let page="";
+  do{
+    const query=new URLSearchParams({q:"'"+sessionFolder.id+"' in parents and trashed = false",fields:"nextPageToken,files("+META+")",pageSize:"100",supportsAllDrives:"true",includeItemsFromAllDrives:"true"});
+    if(page)query.set("pageToken",page);
+    const result=await (await request(API+"?"+query)).json();
+    for(const meta of result.files||[]){
+      if(!used.has(meta.id)&&migrationFileName(meta.name)&&meta.capabilities?.canEdit&&!meta.mimeType?.startsWith("application/vnd.google-apps.")){
+        assertInFolder(meta,meta.id);files.push({name:meta.name,ref:fileReference(meta)});
+      }
+    }
+    page=result.nextPageToken||"";
+  }while(page);
+  return files.sort((a,b)=>a.name.localeCompare(b.name));
+}
+async function migrateEpisodes(character,inputs,onProgress=()=>{}){
+  if(!/^[A-Za-z0-9_-]+$/.test(character))throw Error("Enter the exact character folder name.");
+  return exclusive(async()=>{
+    const results=[];
+    for(const input of inputs){
+      const name=input.name;
+      try{
+        if(!migrationFileName(name))throw Error("Not an episode filename.");
+        const source=input.ref?await readFile(input.ref):null;
+        if(source&&source.meta.name!==name)throw Error("Drive filename changed; rescan.");
+        const content=source?source.text:await input.file.text();
+        const data=migrationData(content);
+        const current=await readDirectory();
+        const owner=current.entries.find(e=>e.id===character);
+        const existing=owner?.episodes.find(e=>e.file.toLowerCase()===name.toLowerCase());
+        if(existing){
+          if(source&&!sameReference(existing.driveId,input.ref))throw Error("A different Drive file is registered under this name.");
+          if(!same(migrationData((await readFile(existing.driveId)).text),data))throw Error("Registered episode has different content; no overwrite.");
+          results.push({name,status:"Already registered"});onProgress(results);continue;
+        }
+        let ref=source?fileReference(source.meta):null;
+        if(!ref){
+          const candidates=(await listMigrationFiles()).filter(e=>e.name.toLowerCase()===name.toLowerCase());
+          const matches=[];
+          for(const candidate of candidates){
+            const saved=await readFile(candidate.ref);
+            if(same(migrationData(saved.text),data))matches.push(candidate.ref);
+          }
+          if(matches.length>1||(!matches.length&&candidates.length))throw Error("Conflicting unregistered Drive file(s); choose the correct one in Drive.");
+          ref=matches[0]||null;
+        }
+        const insert=(entries,driveId)=>{
+          if(entries.some(e=>e.id===character))return entries.map(e=>e.id===character?{...e,episodes:[...e.episodes,{file:name,driveId}]}:e);
+          return [...entries,{id:character,name:character,episodes:[{file:name,driveId}]}];
+        };
+        if(ref){
+          const latest=await readDirectory();
+          if(usedReferences(latest).includes(reference(ref).id))throw Error("Drive file is already assigned to another character or test.");
+          if(latest.entries.find(e=>e.id===character)?.episodes.some(e=>e.file.toLowerCase()===name.toLowerCase()))throw Error("Directory changed; retry.");
+          await writeDirectory(latest,insert(latest.entries,ref));
+          results.push({name,status:"Registered existing Drive file"});
+        }else{
+          await createAndRegister({kind:"episode:"+character,name,content,type:"application/json",
+            find:entries=>entries.find(e=>e.id===character)?.episodes.find(e=>e.file.toLowerCase()===name.toLowerCase())?.driveId||null,insert});
+          results.push({name,status:"Uploaded and registered"});
+        }
+      }catch(error){results.push({name,status:"Failed: "+error.message,failed:true});}
+      onProgress(results);
+      if(!connected())break;
+    }
+    return results;
+  });
+}
+
+window.DRAUDriveEditor=Object.freeze({listMigrationFiles,migrateEpisodes,mount,hosted,connected,exclusive,readFile,replaceFile,readDirectory,createAndRegister,same,sameReference});
 })();
