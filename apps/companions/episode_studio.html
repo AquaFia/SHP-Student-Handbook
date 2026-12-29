@@ -2191,20 +2191,20 @@ function mountMigration(){
   button.hidden=false;
   const dialog=document.createElement("dialog");
   dialog.className="drau-migration";
-  dialog.innerHTML='<h2>Migrate existing episodes</h2><p>Choose one Jacey-based character, then select existing Drive files or local JSON files for that character. No episode list is needed. Existing files are never overwritten.</p><label>Exact character folder ID<input id="migrationCharacter" list="migrationCharacters" placeholder="jacey"></label><datalist id="migrationCharacters"></datalist><label>Google Drive character folder link (optional if folder name matches character ID)<input id="migrationFolder" placeholder="https://drive.google.com/drive/folders/…"></label><label>Local episode JSON files<input id="migrationLocal" type="file" accept=".json,application/json" multiple></label><p><button id="migrationScan" type="button">Scan unregistered Drive files</button></p><div id="migrationFiles"></div><p id="migrationStatus" role="status"></p><pre id="migrationResults"></pre><div class="row"><button id="migrationRun" class="primary" type="button">Migrate selected episodes</button><button id="migrationClose" type="button">Close</button></div>';
+  dialog.innerHTML='<h2>Migrate existing episodes</h2><p>Choose one Jacey-based character, then select existing Drive files or local JSON files for that character. Drive subfolder names must match the character ID. No episode list is needed. Existing files are never overwritten.</p><label>Exact character folder ID<input id="migrationCharacter" list="migrationCharacters" placeholder="jacey"></label><datalist id="migrationCharacters"></datalist><label>Local episode JSON files<input id="migrationLocal" type="file" accept=".json,application/json" multiple></label><p><button id="migrationScan" type="button">Scan unregistered Drive files</button></p><div id="migrationFiles"></div><p id="migrationStatus" role="status"></p><pre id="migrationResults"></pre><div class="row"><button id="migrationRun" class="primary" type="button">Migrate selected episodes</button><button id="migrationClose" type="button">Close</button></div>';
   const style=document.createElement("style");
   style.textContent=".drau-migration{box-sizing:border-box;width:min(680px,94vw);max-height:90dvh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:20px}.drau-migration::backdrop{background:#000b}.drau-migration h2{margin-top:0}.drau-migration #migrationFiles{max-height:200px;overflow:auto}.drau-migration #migrationFiles label{display:flex;align-items:center;gap:9px;color:var(--text);overflow-wrap:anywhere}.drau-migration #migrationFiles input{width:auto}.drau-migration pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}";
   document.head.append(style);document.body.append(dialog);
-  const el=id=>dialog.querySelector("#"+id),status=el("migrationStatus"),results=el("migrationResults"),local=el("migrationLocal"),character=el("migrationCharacter"),folder=el("migrationFolder"),list=el("migrationFiles");
-  let running=false,candidates=[],scannedFolder="";
+  const el=id=>dialog.querySelector("#"+id),status=el("migrationStatus"),results=el("migrationResults"),local=el("migrationLocal"),character=el("migrationCharacter"),list=el("migrationFiles");
+  let running=false,candidates=[];
   const disable=value=>{running=value;for(const control of dialog.querySelectorAll("button,input"))control.disabled=value;};
   const report=rows=>{results.textContent=rows.map(row=>row.name+" — "+row.status).join("\n");};
   async function scan(){
-    list.replaceChildren();candidates=[];scannedFolder="";status.textContent="Scanning the selected episode folder…";
+    list.replaceChildren();candidates=[];status.textContent="Scanning the selected episode folder…";
     if(!characterIdPattern.test(character.value.trim())){status.textContent="Enter the exact character folder ID, then scan.";return;}
     try{
-      const scanned=await api.listMigrationFiles(character.value.trim(),folder.value.trim());
-      candidates=scanned.files;scannedFolder=scanned.folderRef;
+      const scanned=await api.listMigrationFiles(character.value.trim());
+      candidates=scanned.files;
       if(candidates.length){
         const all=document.createElement("button");all.type="button";all.textContent="Select all";all.onclick=()=>{for(const input of list.querySelectorAll("input"))input.checked=true;};list.append(all);
         candidates.forEach((file,index)=>{const label=document.createElement("label"),check=document.createElement("input");check.type="checkbox";check.value=String(index);label.append(check,document.createTextNode(file.name));list.append(label);});
@@ -2216,12 +2216,11 @@ function mountMigration(){
     if(!api.connected()){alert("Connect Google Drive first.");return;}
     character.value=selectedDriveCharacter()?.id||"";
     el("migrationCharacters").replaceChildren(...driveDirectory.map(entry=>new Option(entry.id,entry.id)));
-    local.value="";folder.value="";results.textContent="";dialog.showModal();disable(true);
+    local.value="";results.textContent="";dialog.showModal();disable(true);
     try{await scan();}finally{disable(false);}
   };
   el("migrationScan").onclick=async()=>{disable(true);try{await scan();}finally{disable(false);}};
-  const invalidateScan=()=>{list.replaceChildren();candidates=[];scannedFolder="";status.textContent="Scan the selected character folder before migrating Drive files.";};
-  character.oninput=invalidateScan;folder.oninput=invalidateScan;
+  character.oninput=()=>{list.replaceChildren();candidates=[];status.textContent="Scan the selected character folder before migrating Drive files.";};
   el("migrationClose").onclick=()=>{if(!running)dialog.close();};
   dialog.addEventListener("cancel",e=>{if(running)e.preventDefault();});
   el("migrationRun").onclick=async()=>{
@@ -2231,7 +2230,7 @@ function mountMigration(){
     disable(true);results.textContent="";status.textContent="Checking character and migrating…";
     try{
       await loadCharacterDefinition(id);
-      const rows=await api.migrateEpisodes(id,inputs,report,scannedFolder||folder.value.trim());
+      const rows=await api.migrateEpisodes(id,inputs,report);
       report(rows);const failed=rows.filter(row=>row.failed).length;
       await reloadDriveDirectory();
       renderDriveDirectory(id);
