@@ -1363,6 +1363,7 @@ body:before{
 }
 </style>
 
+<script src="../shared/jacey_episode_config.js"></script>
 <script src="character.js"></script>
 <script src="audio/music_manifest.js"></script>
 <script src="expressions/expression_manifest.js"></script>
@@ -1429,7 +1430,7 @@ window.addEventListener('DOMContentLoaded',()=>{
   <aside class="library-panel" id="libraryPanel" aria-hidden="true">
     <div class="library-head"><h2>LIBRARY</h2><button class="icon-btn" id="closeLibraryBtn" type="button">×</button></div>
     <div class="library-summary" id="librarySummary">Loading content…</div>
-    <section class="library-section"><h3>EPISODES</h3><div id="libraryEpisodes"></div></section>
+    <section class="library-section"><h3>EPISODES</h3><div id="episodeDriveStatus" class="library-empty" role="status" hidden></div><div id="libraryEpisodes"></div></section>
     <section class="library-section"><h3>MESSAGE BANKS</h3><div id="libraryMessageBanks"></div></section>
   </aside>
   <aside class="dossier" id="dossier"><button class="icon-btn close" id="closeDossier">×</button><h2 id="dossierTitle">CLASSIFIED</h2><div class="codebox" id="dossierBody"></div></aside>
@@ -3549,9 +3550,20 @@ const COMPANION_APP_CONFIG=Object.freeze({
 const EXTERNAL_ACHIEVEMENTS=Object.create(null);
 let messageBankLoaded=false;
 
-const BUILTIN_LISTS=Object.freeze({
-  episodes:'episodes/episode_list.json'
-});
+function driveEpisodeBase(){
+  const workerUrl=window.JaceyEpisodeConfig?.workerUrl?.trim();
+  if(!workerUrl)throw new Error('Episode Drive endpoint is not configured.');
+  const worker=new URL(workerUrl);
+  if(worker.protocol!=='https:' || worker.username || worker.password)
+    throw new Error('Episode Drive endpoint must be an HTTPS URL.');
+  // The URL folder, not the internal character or active identity ID,
+  // selects the Drive directory entry (e.g. jacey rather than jace).
+  const folder=new URLSearchParams(location.search).get('character') ||
+    new URL('.',document.baseURI).pathname.split('/').filter(Boolean).pop();
+  if(!folder || !/^[A-Za-z0-9_-]+$/.test(folder) || folder==='shared')
+    throw new Error('Companion folder is missing or invalid.');
+  return new URL('/dr-au/episodes/'+encodeURIComponent(folder)+'/',worker).href;
+}
 
 const COMPANION_MESSAGE_BANK_ENDPOINT=
   'https://companions.aquafia1247.workers.dev/message-banks/'+
@@ -3590,7 +3602,7 @@ const EpisodeManager={
     return previous?'replaced':'added';
   },
   toggle(title,enabled){const r=this.records.get(normalizeTitle(title));if(!r)return;r.enabled=Boolean(enabled);r.data.__enabled=r.enabled;refreshContentUI();},
-  remove(title){const key=normalizeTitle(title),r=this.records.get(key);if(!r||r.source==='builtin')return false;if(episodeState.episodeId===r.data.id)abandonEpisode(false);delete EPISODE_LIBRARY[r.data.id];for(const [id,a] of Object.entries(EXTERNAL_ACHIEVEMENTS)){if(a.episodeId===r.data.id)delete EXTERNAL_ACHIEVEMENTS[id];}this.records.delete(key);refreshContentUI();renderExternalAchievements();return true;},
+  remove(title){const key=normalizeTitle(title),r=this.records.get(key);if(!r||r.source==='builtin'||r.source==='drive')return false;if(episodeState.episodeId===r.data.id)abandonEpisode(false);delete EPISODE_LIBRARY[r.data.id];for(const [id,a] of Object.entries(EXTERNAL_ACHIEVEMENTS)){if(a.episodeId===r.data.id)delete EXTERNAL_ACHIEVEMENTS[id];}this.records.delete(key);refreshContentUI();renderExternalAchievements();return true;},
   list(){return [...this.records.values()].sort((a,b)=>a.title.localeCompare(b.title));}
 };
 
@@ -3665,7 +3677,7 @@ function createLibraryItem(record,manager){
   const item=document.createElement('div');item.className='library-item';
   const info=document.createElement('div');
   const title=document.createElement('div');title.className='library-item-title';title.textContent=record.title;
-  const sourceLabel=record.source==='builtin'?'BUILT-IN':record.source==='notion'?'NOTION':'IMPORTED';
+  const sourceLabel=record.source==='drive'?'DRIVE':record.source==='builtin'?'BUILT-IN':record.source==='notion'?'NOTION':'IMPORTED';
   const meta=document.createElement('div');meta.className='library-item-meta';meta.innerHTML=`<span class="library-source">${sourceLabel}</span> · ${record.enabled?'ENABLED':'DISABLED'}`;
   info.append(title,meta);
   const actions=document.createElement('div');actions.className='library-actions';
@@ -3685,26 +3697,42 @@ function setLibraryOpen(open){libraryPanel.classList.toggle('open',open);library
 libraryBtn.addEventListener('click',()=>setLibraryOpen(!libraryPanel.classList.contains('open')));closeLibraryBtn.addEventListener('click',()=>setLibraryOpen(false));
 
 async function fetchJSON(url){const response=await fetch(url,{cache:'no-store'});if(!response.ok)throw new Error(`${response.status} ${url}`);return response.json();}
-async function loadBuiltinEpisodes(){
-  const listUrl=BUILTIN_LISTS.episodes;
+async function loadDriveEpisodes(){
+  const status=document.querySelector('#episodeDriveStatus');
+  status.hidden=false;
+  status.textContent='Loading episodes from Google Drive…';
   try{
-    const list=await fetchJSON(listUrl);
-    const files=Array.isArray(list)?list:list.files;
-    if(!Array.isArray(files))throw new Error('Episode list must contain a files array.');
-    const base=listUrl.slice(0,listUrl.lastIndexOf('/')+1);
-    const results=await Promise.allSettled(
-      files.map(name=>fetchJSON(base+name))
-    );
-    results.forEach((result,index)=>{
-      const name=files[index];
-      if(result.status==='fulfilled'){
-        installEpisode(result.value,name,'builtin',true);
-      }else{
-        console.warn(`Could not load ${base+name}.`,result.reason);
-      }
-    });
+    const base=driveEpisodeBase();
+    const list=await fetchJSON(base+'episode_list.json');
+    const files=list.files;
+    if(!Array.isArray(files) || files.length>500 || new Set(files).size!==files.length ||
+      files.some(name=>typeof name!=='string' || !name.endsWith('.json') ||
+        name.startsWith('.') || /[/\\\x00-\x1f\x7f]/.test(name) ||
+        name==='episode_list.json'))
+      throw new Error('Invalid Drive episode list.');
+
+    let failed=0;
+    // Bound concurrent downloads; one failed file must not block the others.
+    for(let offset=0;offset<files.length;offset+=6){
+      const batch=files.slice(offset,offset+6);
+      const results=await Promise.allSettled(batch.map(name=>fetchJSON(base+encodeURIComponent(name))));
+      results.forEach((result,index)=>{
+        const name=batch[index];
+        try{
+          if(result.status==='rejected')throw result.reason;
+          if(!isEpisodeDocument(result.value))throw new Error('Invalid episode JSON.');
+          installEpisode(result.value,name,'drive',true);
+        }catch(error){
+          failed++;
+          console.warn('Could not load Drive episode:',name,error);
+        }
+      });
+    }
+    status.hidden=failed===0;
+    status.textContent=failed?('Drive: '+failed+' episode(s) unavailable. Reload to retry.'):'';
   }catch(error){
-    console.warn(`Could not load ${listUrl}.`,error);
+    console.warn('Could not load Drive episodes.',error);
+    status.textContent='Drive episodes unavailable. Check the endpoint and episode directory, then reload.';
   }
   refreshContentUI();
   renderExternalAchievements();
@@ -3848,10 +3876,10 @@ function renderExternalAchievements(){
 
     item.innerHTML=progress.complete
       ? '<span style="color:#7ef7c1;font-weight:800">ACHIEVEMENT UNLOCKED</span><br>'+
-        '<span style="color:var(--ink)">'+achievement.title+'</span><br>'+
-        '<span style="color:var(--muted)">'+achievement.description+'</span>'
+        '<span style="color:var(--ink)">'+escapeMarkdownHtml(achievement.title)+'</span><br>'+
+        '<span style="color:var(--muted)">'+escapeMarkdownHtml(achievement.description)+'</span>'
       : '<span style="color:var(--muted);font-weight:800">LOCKED RECORD</span><br>'+
-        '<span style="color:var(--ink)">'+achievement.title+'</span><br>'+
+        '<span style="color:var(--ink)">'+escapeMarkdownHtml(achievement.title)+'</span><br>'+
         '<span style="color:var(--muted)">Endings discovered: '+
         progress.found+'/'+progress.total+'</span>';
 
@@ -3872,7 +3900,7 @@ dataFileInput.addEventListener('change',async()=>{
   await loadCompanionDataFiles(files);
 });
 
-loadBuiltinEpisodes();
+loadDriveEpisodes();
 const messageBankLoadPromise=loadNotionMessageBanks();
 window.addEventListener('DOMContentLoaded',async()=>{
   await Promise.allSettled([
