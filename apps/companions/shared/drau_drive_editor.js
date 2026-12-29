@@ -71,6 +71,14 @@ function validDirectory(directory){
     if(refs.has(id))throw Error("A shared test file cannot also be a writable episode.");
     refs.add(id);
   }
+  const folders=directory.characterFolders??{};
+  if(!folders||typeof folders!=="object"||Array.isArray(folders))throw Error("Invalid character folder mapping.");
+  const folderIds=new Set();
+  for(const [character,ref] of Object.entries(folders)){
+    const id=reference(ref).id;
+    if(!Object.hasOwn(directory.characters,character)||folderIds.has(id))throw Error("Invalid or duplicate character folder mapping.");
+    folderIds.add(id);
+  }
   return entries;
 }
 async function publicDirectoryReference(){
@@ -128,7 +136,7 @@ async function verifyConnection(){
     throw Error("Share the DR-AU episode folder with the project account as an Editor.");
   sessionFolder={id:folder.id,name:folder.name,resourceKey:folder.resourceKey||""};
   const current=await readDirectory();
-  const count=await verifyEntries(current.entries);
+  const count=await verifyEntries(current.entries,current.directory.characterFolders);
   return count+1;
 }
 function connect(){
@@ -160,8 +168,8 @@ function signOut(){
 function mount(button,onChange=()=>{}){
   notify=onChange;button.hidden=false;
   if(!hosted){
-    button.textContent="Drive saving requires hosted studio";
-    button.disabled=true;
+    button.textContent="Open Online Editor";
+    button.onclick=()=>window.open("https://aquafia.github.io/SHP-Student-Handbook/apps/companions/episode_studio.html","_blank","noopener");
     notify(false);return;
   }
   const dialog=document.createElement("dialog");
@@ -220,14 +228,55 @@ async function metadata(ref){
   const {id}=reference(ref);
   return (await request(API+"/"+encodeURIComponent(id)+"?fields="+encodeURIComponent(META)+"&supportsAllDrives=true",{ref})).json();
 }
-function assertInFolder(meta,id){
+async function assertInFolder(meta,id){
   if(!tokenReady()||!sessionFolder)throw Error("Connect Google Drive first.");
-  if(meta.id!==id||meta.trashed||!meta.parents?.includes(sessionFolder.id))
+  if(meta.id!==id||meta.trashed||meta.parents?.length!==1)
     throw Error("The file is not in the connected DR-AU episode folder. No changes were made.");
+  if(meta.parents[0]!==sessionFolder.id){
+    if(id===reference(DIRECTORY).id)throw Error("The directory moved. Reconnect before saving.");
+    await validateFolder(meta.parents[0]);
+  }
   if(!meta.capabilities?.canEdit||meta.mimeType?.startsWith("application/vnd.google-apps."))
     throw Error("The project account cannot edit this data file. Check its sharing permissions.");
 }
-async function verifyEntries(entries){
+async function validateFolder(ref){
+  const id=reference(ref).id,meta=await metadata(ref);
+  if(meta.id!==id||meta.trashed||meta.mimeType!==FOLDER||!meta.capabilities?.canAddChildren||
+    (id!==sessionFolder.id&&(meta.parents?.length!==1||meta.parents[0]!==sessionFolder.id)))
+    throw Error("Choose a writable character folder directly inside the DR-AU episode directory's parent folder.");
+  return meta;
+}
+async function listChildren(folder){
+  const files=[];let page="";
+  do{
+    const query=new URLSearchParams({q:"'"+folder.id+"' in parents and trashed = false",fields:"nextPageToken,files("+META+")",pageSize:"100",supportsAllDrives:"true",includeItemsFromAllDrives:"true"});
+    if(page)query.set("pageToken",page);
+    const result=await (await request(API+"?"+query,{ref:fileReference(folder)})).json();
+    files.push(...(result.files||[]));
+    page=result.nextPageToken||"";
+  }while(page);
+  return files;
+}
+async function characterFolder(current,character,requested=""){
+  const mapping=current.directory.characterFolders||{};
+  const stored=Object.hasOwn(mapping,character)?mapping[character]:"";
+  if(stored&&requested&&!sameReference(stored,requested))throw Error("This character already has a different registered Drive folder.");
+  let ref=stored||requested;
+  if(!ref&&character){
+    const children=await listChildren(sessionFolder);
+    const matches=children.filter(meta=>meta.mimeType===FOLDER&&!meta.trashed&&meta.name.toLowerCase()===character.toLowerCase());
+    if(matches.length>1)throw Error("Multiple matching character folders. Paste the correct Drive folder link.");
+    if(matches.length)ref=fileReference(matches[0]);
+  }
+  const folder=await validateFolder(ref||fileReference(sessionFolder));
+  if(Object.entries(mapping).some(([key,value])=>key!==character&&sameReference(value,folder.id)))throw Error("This Drive folder is already assigned to another character.");
+  return folder;
+}
+function folderMapping(current,character,folder){
+  const mapping=current.directory.characterFolders||{};
+  return folder.id===sessionFolder.id?mapping:{...mapping,[character]:fileReference(folder)};
+}
+async function verifyEntries(entries,folders={}){
   const refs=new Map();
   for(const entry of entries){
     for(const ref of entry.episodes.map(ep=>ep.driveId)){
@@ -236,24 +285,31 @@ async function verifyEntries(entries){
       refs.set(id,ref);
     }
   }
+  const owners=new Map(entries.flatMap(entry=>entry.episodes.map(ep=>[reference(ep.driveId).id,entry.id])));
+  for(const ref of Object.values(folders))await validateFolder(ref);
   const list=[...refs];
   for(let offset=0;offset<list.length;offset+=6)
-    await Promise.all(list.slice(offset,offset+6).map(async ([id,ref])=>assertInFolder(await metadata(ref),id)));
+    await Promise.all(list.slice(offset,offset+6).map(async ([id,ref])=>{
+      const meta=await metadata(ref);
+      await assertInFolder(meta,id);
+      const owner=owners.get(id),folder=Object.hasOwn(folders,owner)?folders[owner]:null;
+      if(meta.parents[0]!==sessionFolder.id&&(!folder||!sameReference(folder,meta.parents[0])))throw Error("Registered episode is outside its assigned character folder.");
+    }));
   return list.length;
 }
 async function readFile(ref){
   const {id}=reference(ref),meta=await metadata(ref);
-  assertInFolder(meta,id);
+  await assertInFolder(meta,id);
   if(!meta.version)throw Error("Drive did not return the file version.");
   const text=await (await request(API+"/"+encodeURIComponent(id)+"?alt=media&supportsAllDrives=true",{ref})).text();
   const current=await metadata(ref);
-  assertInFolder(current,id);
+  await assertInFolder(current,id);
   if(String(current.version)!==String(meta.version))throw Error("The Drive file changed during the read. Retry.");
   return {ref,meta:current,text};
 }
 async function replaceFile(snapshot,content,type){
   const current=await metadata(snapshot.ref);
-  assertInFolder(current,reference(snapshot.ref).id);
+  await assertInFolder(current,reference(snapshot.ref).id);
   if(!current.version||!current.capabilities?.canEdit||current.trashed||String(current.version)!==String(snapshot.meta.version))
     throw Error("The Drive file changed while you were editing. Reload before saving.");
   const result=await (await request(UPLOAD+"/"+encodeURIComponent(current.id)+"?uploadType=media&supportsAllDrives=true&fields=id,version",{method:"PATCH",body:content,contentType:type,ref:snapshot.ref})).json();
@@ -266,11 +322,12 @@ async function readDirectory(){
   const directory=JSON.parse(snapshot.text);
   return {snapshot,directory,entries:validDirectory(directory)};
 }
-async function writeDirectory(current,entries){
+async function writeDirectory(current,entries,folders=current.directory.characterFolders||{}){
   const directory={...current.directory,characters:Object.fromEntries(entries.map(entry=>[entry.id,entry.episodes]))};
+  if(Object.keys(folders).length||Object.hasOwn(directory,"characterFolders"))directory.characterFolders=folders;
   validDirectory(directory);
-  if(same(current.entries,entries))return;
-  await verifyEntries(entries);
+  if(same(current.directory,directory))return;
+  await verifyEntries(entries,folders);
   await replaceFile(current.snapshot,JSON.stringify(directory,null,2),"application/json");
 }
 async function createFile(id,folderRef,name,content,type){
@@ -280,7 +337,7 @@ async function createFile(id,folderRef,name,content,type){
   const body=new Blob([prefix,content,"\r\n--"+boundary+"--\r\n"]);
   return (await request(UPLOAD+"?uploadType=multipart&supportsAllDrives=true&fields="+encodeURIComponent(META),{method:"POST",body,contentType:"multipart/related; boundary="+boundary,ref:folderRef})).json();
 }
-async function createAndRegister({kind,name,content,type,find,insert}){
+async function createAndRegister({kind,name,content,type,find,insert,folderRef:requested=""}){
   if(!connected())throw Error("Connect Google Drive first.");
   const key=config.clientId+":"+config.email+":"+DIRECTORY+":"+kind+":"+name;
   let pending=readStorage(PENDING,{})[key];
@@ -293,11 +350,10 @@ async function createAndRegister({kind,name,content,type,find,insert}){
     const all=readStorage(PENDING,{});delete all[key];writeStorage(PENDING,all);
     return {entries:current.entries,ref:existing};
   }
-  const folder=sessionFolder.id;
+  const character=kind.startsWith("episode:")?kind.slice(8):"";
+  const parent=await characterFolder(current,character,requested),folder=parent.id;
   if(pending&&pending.folder!==folder)throw Error("A previous upload belongs to a different folder. Inspect it before retrying.");
-  const folderRef=fileReference({id:folder,resourceKey:sessionFolder.resourceKey||pending?.folderKey||""});
-  const parent=await metadata(folderRef);
-  if(parent.id!==folder||parent.mimeType!==FOLDER||parent.trashed||!parent.capabilities?.canAddChildren)throw Error("The selected folder is not writable.");
+  const folderRef=fileReference(parent);
   if(!pending){
     const ids=await (await request(API+"/generateIds?count=1&space=drive")).json();
     const id=reference(ids.ids?.[0]).id;
@@ -311,7 +367,8 @@ async function createAndRegister({kind,name,content,type,find,insert}){
     let ref;
     try{
       const created=await createFile(pending.id,folderRef,name,content,type);
-      assertInFolder(created,pending.id);
+      await assertInFolder(created,pending.id);
+      if(created.parents[0]!==folder)throw Error("Uploaded file is outside the selected character folder.");
       ref=fileReference(created);
     }catch(error){
       if(error.status!==409)throw error;
@@ -324,7 +381,8 @@ async function createAndRegister({kind,name,content,type,find,insert}){
     const registered=find(current.entries);
     if(registered&&!sameReference(registered,ref))throw Error("A conflicting directory entry was added. No existing entry was overwritten.");
     const entries=registered?current.entries:insert(current.entries,ref);
-    await writeDirectory(current,entries);
+    const selected=await characterFolder(current,character,folderRef);
+    await writeDirectory(current,entries,folderMapping(current,character,selected));
     const all=readStorage(PENDING,{});delete all[key];writeStorage(PENDING,all);
     return {entries,ref};
   }catch(error){
@@ -352,34 +410,29 @@ function migrationData(text){
 function usedReferences(current){
   return [...current.entries.flatMap(e=>e.episodes),...(current.directory.tests||[])].map(e=>reference(e.driveId).id);
 }
-async function listMigrationFiles(){
+async function listMigrationFiles(character="",folderRef=""){
   if(!connected())throw Error("Connect Google Drive first.");
-  const current=await readDirectory();
+  const current=await readDirectory(),folder=await characterFolder(current,character,folderRef);
   const used=new Set([...usedReferences(current),reference(DIRECTORY).id]);
-  const files=[];let page="";
-  do{
-    const query=new URLSearchParams({q:"'"+sessionFolder.id+"' in parents and trashed = false",fields:"nextPageToken,files("+META+")",pageSize:"100",supportsAllDrives:"true",includeItemsFromAllDrives:"true"});
-    if(page)query.set("pageToken",page);
-    const result=await (await request(API+"?"+query)).json();
-    for(const meta of result.files||[]){
-      if(!used.has(meta.id)&&migrationFileName(meta.name)&&meta.capabilities?.canEdit&&!meta.mimeType?.startsWith("application/vnd.google-apps.")){
-        assertInFolder(meta,meta.id);files.push({name:meta.name,ref:fileReference(meta)});
-      }
+  const files=[];
+  for(const meta of await listChildren(folder)){
+    if(!used.has(meta.id)&&migrationFileName(meta.name)&&meta.capabilities?.canEdit&&!meta.mimeType?.startsWith("application/vnd.google-apps.")&&meta.parents?.length===1&&meta.parents[0]===folder.id){
+      await assertInFolder(meta,meta.id);files.push({name:meta.name,ref:fileReference(meta)});
     }
-    page=result.nextPageToken||"";
-  }while(page);
-  return files.sort((a,b)=>a.name.localeCompare(b.name));
+  }
+  return {folder:folder.name,folderRef:fileReference(folder),files:files.sort((a,b)=>a.name.localeCompare(b.name))};
 }
-async function migrateEpisodes(character,inputs,onProgress=()=>{}){
+async function migrateEpisodes(character,inputs,onProgress=()=>{},folderRef=""){
   if(!/^[A-Za-z0-9_-]+$/.test(character))throw Error("Enter the exact character folder name.");
   return exclusive(async()=>{
     const results=[];
+    const selected=await characterFolder(await readDirectory(),character,folderRef);
     for(const input of inputs){
       const name=input.name;
       try{
         if(!migrationFileName(name))throw Error("Not an episode filename.");
         const source=input.ref?await readFile(input.ref):null;
-        if(source&&source.meta.name!==name)throw Error("Drive filename changed; rescan.");
+        if(source&&(source.meta.name!==name||source.meta.parents[0]!==selected.id))throw Error("Drive file moved or changed name; rescan the selected folder.");
         const content=source?source.text:await input.file.text();
         const data=migrationData(content);
         const current=await readDirectory();
@@ -392,7 +445,7 @@ async function migrateEpisodes(character,inputs,onProgress=()=>{}){
         }
         let ref=source?fileReference(source.meta):null;
         if(!ref){
-          const candidates=(await listMigrationFiles()).filter(e=>e.name.toLowerCase()===name.toLowerCase());
+          const candidates=(await listMigrationFiles(character,fileReference(selected))).files.filter(e=>e.name.toLowerCase()===name.toLowerCase());
           const matches=[];
           for(const candidate of candidates){
             const saved=await readFile(candidate.ref);
@@ -409,10 +462,11 @@ async function migrateEpisodes(character,inputs,onProgress=()=>{}){
           const latest=await readDirectory();
           if(usedReferences(latest).includes(reference(ref).id))throw Error("Drive file is already assigned to another character or test.");
           if(latest.entries.find(e=>e.id===character)?.episodes.some(e=>e.file.toLowerCase()===name.toLowerCase()))throw Error("Directory changed; retry.");
-          await writeDirectory(latest,insert(latest.entries,ref));
+          const destination=await characterFolder(latest,character,fileReference(selected));
+          await writeDirectory(latest,insert(latest.entries,ref),folderMapping(latest,character,destination));
           results.push({name,status:"Registered existing Drive file"});
         }else{
-          await createAndRegister({kind:"episode:"+character,name,content,type:"application/json",
+          await createAndRegister({kind:"episode:"+character,name,content,type:"application/json",folderRef:fileReference(selected),
             find:entries=>entries.find(e=>e.id===character)?.episodes.find(e=>e.file.toLowerCase()===name.toLowerCase())?.driveId||null,insert});
           results.push({name,status:"Uploaded and registered"});
         }
