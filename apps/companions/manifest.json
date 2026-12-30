@@ -4,7 +4,7 @@
       "id": "aria-matsuda",
       "name": "Aria Matsuda",
       "subtitle": "Ultimate Robotics Engineer",
-      "file": "./companions/aria/aria_companion.html",
+      "file": "./companions/shared/aria_framework.html?character=aria",
       "portrait": "./companions/aria/portraits/aria_neutral.webp",
       "enabled": true
     },
