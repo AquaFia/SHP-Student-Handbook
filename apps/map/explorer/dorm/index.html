@@ -17,7 +17,7 @@ canvas{display:block;width:100%;height:100%}.hud{position:fixed;inset:0;pointer-
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}
 </script>
-</head>
+<script src="../../../../students.js"></script><script src="../../../../student-context.js"></script></head>
 <body>
 <div id="menu" class="menu"><div class="card"><h1>Dorm Wing Explorer</h1><p>A first-person prototype shaped from the original Dorms floor layout. Walk to a door and press <strong>E</strong> to enter its 2D room scene.</p><div class="controls"><div><strong>W A S D</strong><br>Move</div><div><strong>Mouse</strong><br>Look around</div><div><strong>E</strong><br>Enter room</div><div><strong>Esc</strong><br>Release mouse</div></div><p class="mobile">This prototype is designed for a keyboard and mouse.</p><button id="start" class="primary">Enter Dorm Hallway</button></div></div>
 <div class="hud"><div class="topbar"><div class="chip">Safe Havens Peak · Dorm Wing</div><div style="display:flex;gap:8px;pointer-events:auto"><button id="handbook" class="button">Student Handbook</button><button id="backToMap" class="button">Fast Map</button><button id="reset" class="button">Reset Position</button></div></div><div class="crosshair"></div><div id="prompt" class="prompt"></div><canvas id="minimap" class="minimap" width="240" height="180" aria-label="Dorm floor minimap"></canvas><div class="notice">Esc releases mouse · H Handbook · M Fast Map · R Reset · F2 Editor</div></div>
@@ -771,6 +771,7 @@ window.addEventListener('keydown',event=>{
   if(event.code==='KeyR'){ event.preventDefault(); resetPosition(); }
 });
 function openRoom(room){
+  if(!SHPContext.canRoom(room.roomId||room.id||"")){alert("Access denied.");return;}
   roomOpen=true;controls.unlock();menu.classList.add('hidden');sceneOverlay.classList.add('open');
   const destination=room.entry||room.sceneHtml||null;
   if(destination){
