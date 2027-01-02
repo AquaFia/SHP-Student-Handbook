@@ -5,7 +5,8 @@ window.CompanionMusicManifest = {
     "Cipher in the Stars.m4a"
   ],
   "mao": [
-    "LAPUTA - Masquerade (feat. Noctilucent).mp3"
+    "Hidden in Plaintext.m4a",
+    "Silent Query.m4a"
   ],
   "naoya": [
     "Psycho Crooks - Respawn.mp3"

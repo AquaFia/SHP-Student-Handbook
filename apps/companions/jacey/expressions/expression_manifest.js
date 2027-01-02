@@ -10,7 +10,11 @@ window.CompanionExpressionManifest = {
           "id": "curious",
           "displayName": "Curious",
           "statusLabel": "OPEN_CURIOUS",
-          "file": "J_Curious.webp"
+          "file": "J_Curious.webp",
+          "contexts": {
+            "birthday": "J_Curious_Birthday.webp",
+            "halloween": "J_Curious_Halloween.webp"
+          }
         },
         {
           "id": "happy",
@@ -18,7 +22,8 @@ window.CompanionExpressionManifest = {
           "statusLabel": "DEFAULT_HAPPY",
           "file": "J_Happy.webp",
           "contexts": {
-            "birthday": "J_Happy_Birthday.webp"
+            "birthday": "J_Happy_Birthday.webp",
+            "halloween": "J_Happy_Halloween.webp"
           }
         },
         {
@@ -34,7 +39,11 @@ window.CompanionExpressionManifest = {
           "id": "deadpan",
           "displayName": "Deadpan",
           "statusLabel": "CONTRADICTION",
-          "file": "J_Deadpan.webp"
+          "file": "J_Deadpan.webp",
+          "contexts": {
+            "birthday": "J_Deadpan_Birthday.webp",
+            "halloween": "J_Deadpan_Halloween.webp"
+          }
         },
         {
           "id": "overshare",
